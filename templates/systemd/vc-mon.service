@@ -1,0 +1,7 @@
+[Unit]
+Description=vpncascade monitor collector (пишет mon.json)
+After=sing-box.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/vc-mon

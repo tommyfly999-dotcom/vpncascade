@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow, noarchive">
+<meta name="referrer" content="no-referrer">
+<title>Статус инфраструктуры</title>
+<style>
+  :root{
+    --bg:#0f1115; --card:#171a21; --fg:#e7e9ee; --muted:#9aa0ad; --accent:#ffcc00;
+    --up:#3ddc84; --deg:#ffb020; --down:#ff4d4f; --unk:#6b7180;
+    --line:rgba(255,255,255,.08);
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;min-height:100%}
+  body{
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;
+    background:radial-gradient(1200px 600px at 50% -10%,#1c2030 0%,var(--bg) 60%);
+    color:var(--fg); padding:22px; line-height:1.5;
+  }
+  .wrap{max-width:920px;margin:0 auto}
+  header{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:18px}
+  h1{font-size:20px;margin:0;letter-spacing:.2px}
+  .banner{font-weight:600;font-size:15px;padding:10px 16px;border-radius:12px;
+    background:var(--card);border:1px solid var(--line);transition:background .4s,color .4s}
+  .banner.up{background:rgba(61,220,132,.14);color:var(--up)}
+  .banner.degraded{background:rgba(255,176,32,.14);color:var(--deg)}
+  .banner.down{background:rgba(255,77,79,.16);color:var(--down)}
+  .banner.unknown{background:rgba(107,113,128,.16);color:var(--unk)}
+  section{background:var(--card);border:1px solid var(--line);border-radius:16px;
+    padding:18px;margin-bottom:16px;box-shadow:0 14px 40px rgba(0,0,0,.35)}
+  .sec-title{font-size:12px;text-transform:uppercase;letter-spacing:.8px;color:var(--muted);margin:0 0 14px}
+  .topo{display:flex;align-items:stretch;gap:10px;flex-wrap:wrap}
+  .node{flex:1 1 140px;min-width:130px;background:#11141b;border:1px solid var(--line);
+    border-left:4px solid var(--unk);border-radius:12px;padding:12px 14px;transition:border-color .4s,box-shadow .4s}
+  .node .nm{display:flex;align-items:center;gap:8px;font-weight:600;font-size:15px}
+  .node .nt{color:var(--muted);font-size:12.5px;margin-top:6px;min-height:1em}
+  .dot{width:11px;height:11px;border-radius:3px;background:var(--unk);flex:none;box-shadow:0 0 0 0 transparent}
+  .node.up{border-left-color:var(--up)}      .node.up .dot{background:var(--up)}
+  .node.degraded{border-left-color:var(--deg)} .node.degraded .dot{background:var(--deg)}
+  .node.down{border-left-color:var(--down)}  .node.down .dot{background:var(--down)}
+  .node.unknown{border-left-color:var(--unk)} .node.unknown .dot{background:var(--unk)}
+  .nlcol{flex:1 1 150px;min-width:140px;display:flex;flex-direction:column;gap:10px}
+  .nlcol .node{flex:1}
+  .arrow{flex:0 0 22px;align-self:center;color:var(--muted);font-size:20px;text-align:center}
+  @media(max-width:680px){.arrow{transform:rotate(90deg);height:18px}.topo{flex-direction:column}.node{min-width:0}}
+  .node.down .dot,.node.degraded .dot{animation:pulse 1.8s ease-in-out infinite}
+  @keyframes pulse{0%,100%{box-shadow:0 0 0 0 transparent}50%{box-shadow:0 0 0 4px rgba(255,255,255,.06)}}
+  @media(prefers-reduced-motion:reduce){.dot{animation:none!important}}
+  .exit{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  .exit-opt{display:flex;flex-direction:column;gap:2px;background:#11141b;border:1px solid var(--line);
+    border-radius:12px;padding:10px 16px;min-width:94px;opacity:.5;transition:opacity .25s,border-color .25s,background .25s}
+  .exit-opt .eo-t{font-weight:600;font-size:15px}
+  .exit-opt .eo-s{color:var(--muted);font-size:11.5px}
+  .exit-opt.on{opacity:1;border-color:var(--up);background:rgba(61,220,132,.12);box-shadow:inset 0 0 0 1px var(--up)}
+  button.exit-opt{font:inherit;color:inherit;text-align:left}
+  .exit-opt.click{cursor:pointer}
+  .exit-opt.click:hover{opacity:.92;border-color:var(--muted)}
+  .exit-opt.click.on:hover{border-color:var(--up)}
+  .exit-msg{color:var(--muted);font-size:12.5px;margin-top:8px;min-height:1em}
+  .exit-spacer{flex:1 1 0;min-width:8px}
+  .exit-hint{color:var(--muted);font-size:12px;margin-top:11px;line-height:1.5}
+  .legs{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+  .leg{display:flex;align-items:center;gap:9px;background:#11141b;border:1px solid var(--line);
+    border-radius:10px;padding:9px 12px;font-size:14px}
+  .leg .meta{display:flex;flex-direction:column}
+  .leg .p{font-weight:600}
+  .leg .d{color:var(--muted);font-size:12px}
+  .grp{color:var(--muted);font-size:12px;margin:4px 0 8px;font-weight:600}
+  .loadgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px}
+  .lcard{background:#11141b;border:1px solid var(--line);border-radius:12px;padding:14px}
+  .lcard h3{margin:0 0 10px;font-size:15px;display:flex;align-items:center;gap:8px}
+  .lrow{display:flex;justify-content:space-between;font-size:13px;padding:3px 0;color:var(--muted)}
+  .lrow b{color:var(--fg);font-weight:600}
+  .lrow.warn b{color:var(--deg)} .lrow.bad b{color:var(--down)}
+  .conns{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px}
+  .conn{background:#11141b;border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+  .conn .pname{font-weight:600;font-size:14px;margin-bottom:6px}
+  .conn .cl{font-size:26px;font-weight:700;line-height:1}
+  .conn .cl small{font-size:12px;color:var(--muted);font-weight:400}
+  .conn .fl{color:var(--muted);font-size:12px;margin-top:4px}
+  .connote{color:var(--muted);font-size:12px;margin-top:14px;line-height:1.5}
+  footer{color:var(--muted);font-size:12.5px;display:flex;gap:16px;flex-wrap:wrap;align-items:center;justify-content:space-between}
+  .src{display:flex;gap:12px;flex-wrap:wrap}
+  .src b{color:var(--fg);font-weight:600}
+  .legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12.5px;color:var(--muted)}
+  .legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px;vertical-align:-1px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Статус инфраструктуры</h1>
+    <div id="banner" class="banner unknown">загрузка…</div>
+  </header>
+  <section>
+    <p class="sec-title">Каскад: клиент → Москва → ноги → выход → интернет</p>
+    <div class="topo">
+      <div class="node unknown" id="n-client"><div class="nm"><span class="dot"></span><span class="lbl">Клиент</span></div><div class="nt"></div></div>
+      <div class="arrow">→</div>
+      <div class="node unknown" id="n-msk"><div class="nm"><span class="dot"></span><span class="lbl">Москва</span></div><div class="nt"></div></div>
+      <div class="arrow">→</div>
+      <div class="nlcol">
+        <div class="node unknown" id="n-nl1"><div class="nm"><span class="dot"></span><span class="lbl">Выход 1</span></div><div class="nt"></div></div>
+        <div class="node unknown" id="n-nl2"><div class="nm"><span class="dot"></span><span class="lbl">Выход 2</span></div><div class="nt"></div></div>
+      </div>
+      <div class="arrow">→</div>
+      <div class="node unknown" id="n-inet"><div class="nm"><span class="dot"></span><span class="lbl">Интернет</span></div><div class="nt"></div></div>
+    </div>
+  </section>
+  <section id="exit-sec">
+    <p class="sec-title">Выход каскада — через какой сервер выходим в интернет</p>
+    <div class="exit" id="exit"></div>
+    <div class="exit-hint" id="exit-hint"></div>
+    <div class="exit-msg" id="exit-msg"></div>
+  </section>
+  <section id="legs-sec">
+    <p class="sec-title">Ноги прыжка Москва → выход</p>
+    <div id="legs"></div>
+  </section>
+  <section id="load-sec" style="display:none">
+    <p class="sec-title">Нагрузка серверов</p>
+    <div id="load" class="loadgrid"></div>
+  </section>
+  <section id="conns-sec" style="display:none">
+    <p class="sec-title">Соединения по протоколам (входы к Москве)</p>
+    <div class="conns" id="conns"></div>
+    <div class="connote" id="connote"></div>
+  </section>
+  <footer>
+    <div class="legend">
+      <span><i style="background:var(--up)"></i>работает</span>
+      <span><i style="background:var(--deg)"></i>с перебоями</span>
+      <span><i style="background:var(--down)"></i>не работает</span>
+      <span><i style="background:var(--unk)"></i>нет данных</span>
+    </div>
+    <div class="src" id="src"></div>
+  </footer>
+</div>
+<script>
+(function(){
+  var DATA=null, fetchedAt=0;
+  var SWITCH=!!window.SWITCH_MODE, liveExit=null;
+  var PROTO_ORDER={Reality:0,WS:1,Hy2:2,Mieru:3,gRPC:4};
+  var DEFAULT_OPTS=[{k:'auto',t:'🔄 Авто',s:'быстрейший'},{k:'pol1',t:'Выход 1',s:''},{k:'pol2',t:'Выход 2',s:''}];
+
+  function exitOpts(){ return (DATA && DATA.exit_options && DATA.exit_options.length) ? DATA.exit_options : DEFAULT_OPTS; }
+  function nlLabel(nl){
+    var n=(DATA&&DATA.nodes||[]).filter(function(x){return x.id===nl;})[0];
+    return n?n.label:(nl==='nl1'?'Выход 1':nl==='nl2'?'Выход 2':nl);
+  }
+
+  function setNode(id,st,note,label){
+    var el=document.getElementById('n-'+id); if(!el) return;
+    el.className='node '+(st||'unknown');
+    if(label){el.querySelector('.lbl').textContent=label;}
+    el.querySelector('.nt').textContent=note||'';
+  }
+
+  function renderLegs(legs){
+    var box=document.getElementById('legs');
+    if(!legs||!legs.length){box.innerHTML='<div class="grp">нет данных по ногам</div>';return;}
+    var byNl={};
+    legs.forEach(function(l){(byNl[l.nl]=byNl[l.nl]||[]).push(l);});
+    var html='';
+    Object.keys(byNl).sort().forEach(function(nl){
+      var rows=byNl[nl].sort(function(a,b){return (PROTO_ORDER[a.proto]||9)-(PROTO_ORDER[b.proto]||9);});
+      html+='<div class="grp">→ '+nlLabel(nl)+'</div><div class="legs">';
+      rows.forEach(function(l){
+        var col='var(--'+(l.state==='up'?'up':l.state==='degraded'?'deg':l.state==='down'?'down':'unk')+')';
+        html+='<div class="leg"><span class="dot" style="background:'+col+'"></span>'+
+              '<span class="meta"><span class="p">'+(l.proto||'?')+'</span>'+
+              '<span class="d">'+(l.state==='up'?(l.delay+' ms'):'нет ответа')+'</span></span></div>';
+      });
+      html+='</div>';
+    });
+    box.innerHTML=html;
+  }
+
+  function renderConns(c){
+    var sec=document.getElementById('conns-sec'), box=document.getElementById('conns'), note=document.getElementById('connote');
+    if(!c){sec.style.display='none';return;}
+    sec.style.display='';
+    var labels={naive:'Naive',ws:'VLESS-WS',grpc:'VLESS-gRPC',reality:'VLESS-Reality',hy2:'Hysteria2',mieru:'Mieru'};
+    box.innerHTML=['naive','ws','grpc','reality','hy2','mieru'].map(function(k){
+      var v=c[k]||{}, cl=(v.clients||0), fl=(v.flows||0);
+      return '<div class="conn"><div class="pname">'+labels[k]+'</div>'+
+             '<div class="cl">'+cl+' <small>клиент.</small></div>'+
+             '<div class="fl">потоков: '+fl+'</div></div>';
+    }).join('');
+    note.textContent='«Клиентов» = уникальные IP. «Потоков» — сырые соединения: Hysteria2/QUIC и WS '+
+      'открывают много потоков на одного клиента. Mieru считается по входу на Москве (порт 2087).';
+  }
+
+  function lcls(v,warn,bad){return v>=bad?'bad':v>=warn?'warn':'';}
+  function renderLoad(nodes){
+    var sec=document.getElementById('load-sec'), box=document.getElementById('load');
+    var cards=(nodes||[]).filter(function(n){return n.load;});
+    if(!cards.length){sec.style.display='none';return;}
+    sec.style.display='';
+    function row(label,val,cls){return '<div class="lrow '+(cls||'')+'"><span>'+label+'</span><b>'+val+'</b></div>';}
+    box.innerHTML=cards.map(function(n){
+      var L=n.load, h='';
+      if(L.cpu&&L.cpu.cores){var lo=(L.cpu.load5!=null&&L.cpu.load5>=0)?L.cpu.load5:L.cpu.load1,co=L.cpu.cores||1;
+        if(lo!=null&&lo>=0){var pct=Math.round(lo/co*100);
+          h+=row('CPU','load '+lo+' / '+co+' ядр ('+pct+'%, 5м)', pct>=90?'bad':pct>=70?'warn':'');}}
+      if(L.ram!=null) h+=row('Память',L.ram+'%', lcls(L.ram,85,95));
+      if(L.disk!=null) h+=row('Диск',L.disk+'%', lcls(L.disk,80,90));
+      if(L.cert!=null) h+=row('Сертификат',L.cert+' дн', L.cert<7?'bad':L.cert<21?'warn':'');
+      if(L.ports){var ps=Object.keys(L.ports).map(function(p){return p+(L.ports[p]?' ✓':' ✗');}).join(' · ');
+        h+=row('Порты',ps);}
+      if(L.reboot) h+=row('Перезагрузка','требуется','warn');
+      var col=n.state==='up'?'up':n.state==='degraded'?'deg':n.state==='down'?'down':'unk';
+      return '<div class="lcard"><h3><span class="dot" style="background:var(--'+col+')"></span>'+n.label+'</h3>'+(h||'<div class="lrow"><span>нет данных</span></div>')+'</div>';
+    }).join('');
+  }
+
+  function ago(sec){
+    if(sec==null) return '—';
+    if(sec<60) return sec+' с назад';
+    if(sec<3600) return Math.floor(sec/60)+' мин назад';
+    return Math.floor(sec/3600)+' ч назад';
+  }
+
+  function renderSrc(d){
+    var s=d.src||{}, now=Math.floor(Date.now()/1000);
+    var probes=s.probes||{};
+    var pstr=Object.keys(probes).map(function(k){return k+' '+(probes[k]?'✓':'✗');}).join(' · ');
+    var dataAge = DATA? (now-DATA.ts) : null;
+    document.getElementById('src').innerHTML='данные: '+ago(dataAge)+(pstr?' · пробы '+pstr:'');
+  }
+
+  function exLabel(k){var o=exitOpts().filter(function(x){return x.k===k;})[0];return o?o.t:(k||'—');}
+
+  function renderExit(){
+    var box=document.getElementById('exit'), hint=document.getElementById('exit-hint');
+    if(!box) return;
+    var mode=SWITCH? liveExit : (DATA&&DATA.exit_mode);
+    box.innerHTML=exitOpts().map(function(o){
+      var on=(o.k===mode)?' on':'';
+      return SWITCH
+        ? '<button type="button" data-k="'+o.k+'" class="exit-opt click'+on+'"><span class="eo-t">'+o.t+'</span><span class="eo-s">'+o.s+'</span></button>'
+        : '<div class="exit-opt'+on+'"><span class="eo-t">'+o.t+'</span><span class="eo-s">'+o.s+'</span></div>';
+    }).join('')+'<span class="exit-spacer"></span>';
+    if(SWITCH){
+      Array.prototype.forEach.call(box.querySelectorAll('.exit-opt.click'),function(btn){
+        btn.onclick=function(){switchTo(btn.getAttribute('data-k'));};
+      });
+    }
+    if(hint){
+      hint.textContent = SWITCH
+        ? ((mode?'Активен: '+exLabel(mode)+'. ':'')+'Нажми на сервер, чтобы переключить выход. «Авто» — каскад сам берёт быстрейший (с резервом).')
+        : ((mode?'Сейчас активен: '+exLabel(mode)+'. ':'Режим выхода неизвестен. ')+'Здесь только индикатор.');
+    }
+  }
+
+  function switchTo(k){
+    var msg=document.getElementById('exit-msg');
+    if(msg) msg.textContent='⏳ переключаю на '+exLabel(k)+'…';
+    fetch('set?exit='+encodeURIComponent(k),{method:'POST',cache:'no-store'})
+      .then(function(r){return r.json();})
+      .then(function(d){
+        if(d&&d.ok){liveExit=d.current; if(msg)msg.textContent='✅ выход переключён на '+exLabel(d.current);}
+        else if(msg) msg.textContent='🔴 '+((d&&d.error)||'ошибка');
+        renderExit(); load();
+      })
+      .catch(function(e){if(msg)msg.textContent='🔴 '+e;});
+  }
+
+  function refreshLiveExit(){
+    fetch('status',{cache:'no-store'}).then(function(r){return r.json();})
+      .then(function(d){liveExit=d.current; renderExit(); bannerExit();}).catch(function(){});
+  }
+
+  function bannerExit(){
+    var b=document.getElementById('banner'); if(!b||!DATA) return;
+    var sum=DATA.summary||{state:'unknown',text:''};
+    var curMode=SWITCH? liveExit : DATA.exit_mode;
+    b.textContent=sum.text+(curMode?'  ·  выход: '+exLabel(curMode):'');
+  }
+
+  function render(){
+    if(!DATA){return;}
+    var sum=DATA.summary||{state:'unknown',text:'нет данных'};
+    var b=document.getElementById('banner');
+    b.className='banner '+sum.state;
+    bannerExit();
+    renderExit();
+    (DATA.nodes||[]).forEach(function(n){setNode(n.id,n.state,n.note,n.label);});
+    renderLegs(DATA.legs);
+    renderLoad(DATA.nodes);
+    renderConns(DATA.conns);
+    renderSrc(DATA);
+    document.title=(sum.state==='up'?'🟢':sum.state==='degraded'?'🟡':sum.state==='down'?'🔴':'⚪')+' Статус';
+  }
+
+  function offline(){
+    var b=document.getElementById('banner');
+    b.className='banner unknown'; b.textContent='⚪ Монитор недоступен';
+    ['client','msk','nl1','nl2','inet'].forEach(function(id){setNode(id,'unknown','');});
+    document.getElementById('legs').innerHTML='<div class="grp">нет связи с монитором</div>';
+    if(SWITCH) renderExit();
+  }
+
+  function load(){
+    fetch('mon.json?_='+Date.now(),{cache:'no-store'})
+      .then(function(r){if(!r.ok)throw 0;return r.json();})
+      .then(function(d){DATA=d;fetchedAt=Date.now();render();})
+      .catch(function(){if(Date.now()-fetchedAt>90000||!DATA)offline();});
+  }
+
+  load();
+  setInterval(load,20000);
+  setInterval(function(){if(DATA)renderSrc(DATA);},1000);
+  if(SWITCH){ refreshLiveExit(); setInterval(refreshLiveExit,7000); }
+})();
+</script>
+</body>
+</html>

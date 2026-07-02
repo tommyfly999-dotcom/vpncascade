@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""vpncascade-admin — привилегированная обёртка для Telegram-бота (sudo NOPASSWD).
+Бот (юзер vpncascade-bot) может звать ТОЛЬКО этот скрипт. Обёртка сама валидирует argv и
+делает фиксированный набор действий. НИКАКОГО shell — только argv-списки (урок patch peercheck).
+
+Verbs:
+  leg-list                       список ног и их статус (вкл/выкл в группе auto)
+  leg-enable  <tag>              вернуть ногу в группы urltest (auto/polN)
+  leg-disable <tag>              убрать ногу из групп (кроме случая «останется 0»)
+  user-list                      vpnuser list
+  user-add <name> [proto]        vpnuser add
+  user-del <name> [proto]        vpnuser del
+  user-link <name>               vpnuser link
+  user-sub  <name>               vpnuser sub
+"""
+import json, os, re, shutil, subprocess, sys
+
+CFG = os.environ.get("VC_ADMIN_CFG", "/etc/sing-box/config.json")
+BAK = "/var/lib/vpncascade/backups/sb-admin.bak.json"
+VPNUSER = "/usr/local/bin/vpnuser"
+NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,32}$")
+TAG_RE = re.compile(r"^to-nl[0-9]*-(ws|hy2|naive|grpc|reality|mieru)$")
+
+
+def die(msg, code=1):
+    print("RESULT FAIL: " + msg); sys.exit(code)
+
+
+def load():
+    return json.load(open(CFG))
+
+
+def groups(d):
+    return [o for o in d.get("outbounds", []) if o.get("type") == "urltest"]
+
+
+def all_leg_tags(d):
+    tags = set()
+    for g in groups(d):
+        tags.update(g.get("outbounds", []))
+    return sorted(tags)
+
+
+def apply(d):
+    os.makedirs(os.path.dirname(BAK), exist_ok=True)
+    shutil.copy(CFG, BAK)
+    tmp = CFG + ".tmp"
+    json.dump(d, open(tmp, "w"), indent=2); os.replace(tmp, CFG)
+    subprocess.run(["chown", "root:sing-box", CFG]); subprocess.run(["chmod", "640", CFG])
+    r = subprocess.run(["sing-box", "check", "-C", "/etc/sing-box"], capture_output=True, text=True)
+    if r.returncode != 0:
+        shutil.copy(BAK, CFG); subprocess.run(["systemctl", "restart", "sing-box"])
+        die("sing-box check не прошёл, откат:\n" + r.stderr)
+    subprocess.run(["systemctl", "restart", "sing-box"])
+
+
+def leg_list():
+    d = load()
+    auto = next((g for g in groups(d) if g.get("tag") == "auto"), None)
+    enabled = set(auto.get("outbounds", []) if auto else [])
+    for t in all_leg_tags(d):
+        print(("✅" if t in enabled else "⛔") + " " + t)
+    print("RESULT OK")
+
+
+def leg_set(tag, enable):
+    if not TAG_RE.match(tag):
+        die("недопустимый тег ноги: " + tag)
+    d = load()
+    gs = groups(d)
+    # тег должен существовать как outbound
+    if tag not in [o.get("tag") for o in d.get("outbounds", [])]:
+        die("нет такой ноги в конфиге: " + tag)
+    changed = False
+    for g in gs:
+        members = g.get("outbounds", [])
+        # нога кладётся в auto и в свою pol-группу (по имени слота)
+        belongs = (g.get("tag") == "auto") or (
+            (g.get("tag") == "pol1" and not tag.startswith("to-nl2")) or
+            (g.get("tag") == "pol2" and tag.startswith("to-nl2")))
+        if not belongs:
+            continue
+        if enable and tag not in members:
+            members.append(tag); changed = True
+        elif not enable and tag in members:
+            if len(members) <= 1:
+                die(f"нельзя отключить последнюю ногу в группе {g.get('tag')}")
+            members.remove(tag); changed = True
+        g["outbounds"] = members
+    if changed:
+        apply(d)
+    print("RESULT OK")
+
+
+def run_vpnuser(args):
+    r = subprocess.run([VPNUSER] + args, capture_output=True, text=True)
+    sys.stdout.write(r.stdout)
+    if r.returncode != 0:
+        die("vpnuser: " + (r.stderr.strip() or "ошибка"))
+    print("RESULT OK")
+
+
+def main():
+    a = sys.argv[1:]
+    if not a:
+        die("нет verb")
+    verb = a[0]
+    if verb == "leg-list":
+        leg_list()
+    elif verb == "leg-enable" and len(a) == 2:
+        leg_set(a[1], True)
+    elif verb == "leg-disable" and len(a) == 2:
+        leg_set(a[1], False)
+    elif verb == "user-list":
+        run_vpnuser(["list"])
+    elif verb == "user-add" and 2 <= len(a) <= 3:
+        if not NAME_RE.match(a[1]): die("недопустимое имя")
+        run_vpnuser(["add"] + a[1:])
+    elif verb == "user-del" and 2 <= len(a) <= 3:
+        if not NAME_RE.match(a[1]): die("недопустимое имя")
+        run_vpnuser(["del"] + a[1:])
+    elif verb == "user-link" and len(a) == 2:
+        if not NAME_RE.match(a[1]): die("недопустимое имя")
+        run_vpnuser(["link", a[1]])
+    elif verb == "user-sub" and len(a) == 2:
+        if not NAME_RE.match(a[1]): die("недопустимое имя")
+        run_vpnuser(["sub", a[1]])
+    else:
+        die("неизвестный verb/аргументы: " + " ".join(a))
+
+
+if __name__ == "__main__":
+    main()

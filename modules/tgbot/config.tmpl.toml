@@ -1,0 +1,9 @@
+# /opt/vpncascade-bot/config.toml — секреты бота. Права 600, владелец vpncascade-bot. НЕ в git.
+token = "{{TOKEN}}"
+allowed_chat_id = {{CHAT_ID}}
+label = "{{LABEL}}"
+auth_ttl = 900          # сек: на сколько /auth разблокирует мутации
+cred_ttl = 600          # сек: через сколько удалять ссылки/QR из чата
+{{PROXY_LINE}}
+{{TOTP_LINE}}
+{{CLASH_LINE}}

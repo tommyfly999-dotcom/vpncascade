@@ -1,0 +1,16 @@
+# vpncascade — публичный репозиторий: НИКАКИХ секретов.
+# Всё, что генерится в рантайме на серверах, здесь появляться не должно.
+*.env
+*.key
+*.pem
+*.crt
+secrets*.json
+exit-secrets*.json
+moscow-inputs*.json
+bundle*.txt
+*.bundle
+__pycache__/
+*.pyc
+.DS_Store
+/tmp/
+*.local

@@ -1,0 +1,10 @@
+[Unit]
+Description=vpncascade monitor collector каждые 30с
+
+[Timer]
+OnBootSec=30
+OnUnitActiveSec=30
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

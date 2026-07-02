@@ -1,0 +1,336 @@
+#!/usr/bin/env python3
+# vc-mon — самодостаточный коллектор статуса НА МОСКВЕ (без внешнего VDS).
+# Читает clash_api локально (ноги/выбор выхода/соединения) + системную нагрузку Москвы,
+# опционально тянет нагрузку выходов (http://<exit>:8448/, ufw открыт только Москве),
+# и пишет mon.json в формате дашборда (nodes/legs/summary). Таймер, root, раз в 30с.
+#
+# Уроки: clash с секретом (Bearer); дебаунс ног (единичный промах health-check не гасит ногу);
+# счётчик соединений покрывает все 6 входов; выходы >2 в дашборде не показываются (лимит 2 — ок).
+import json, os, glob, time, tempfile, subprocess, socket, urllib.request
+
+OUT = os.environ.get("VC_MON_OUT", "/var/lib/vpncascade/mon.json")
+CLASH = "http://127.0.0.1:9090"
+SB_CFG = "/etc/sing-box/config.json"
+ETC = "/etc/vpncascade"
+STATE = "/var/lib/vpncascade/mon-state.json"
+DEBOUNCE = 2
+
+
+def _clash_secret():
+    try:
+        d = json.load(open(SB_CFG))
+        return ((d.get("experimental") or {}).get("clash_api") or {}).get("secret") or ""
+    except Exception:
+        return ""
+
+
+SECRET = _clash_secret()
+
+
+def clash(path):
+    try:
+        req = urllib.request.Request(CLASH + path)
+        if SECRET:
+            req.add_header("Authorization", "Bearer " + SECRET)
+        with urllib.request.urlopen(req, timeout=4) as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+
+def sh(cmd, timeout=10):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except Exception:
+        return None
+
+
+def svc(s):
+    r = sh(["systemctl", "is-active", s])
+    return (r.stdout.strip() if r else "") or "n/a"
+
+
+def services():
+    out = {}
+    for s in ("sing-box", "nginx", "mita", "fail2ban"):
+        st = svc(s)
+        if st != "n/a":
+            out[s] = st
+    return out
+
+
+def sb_outbounds():
+    try:
+        d = json.load(open(SB_CFG))
+    except Exception:
+        return {}
+    res = {}
+    for o in d.get("outbounds", []):
+        tag = o.get("tag")
+        if not tag:
+            continue
+        t = o.get("type", "")
+        if t == "hysteria2":
+            proto = "Hy2"
+        elif t == "vless":
+            tr = (o.get("transport") or {}).get("type", "")
+            if tr == "ws":
+                proto = "WS"
+            elif tr == "grpc":
+                proto = "gRPC"
+            elif (o.get("tls") or {}).get("reality"):
+                proto = "Reality"
+            else:
+                proto = "VLESS"
+        elif t == "socks":
+            proto = "Mieru"
+        else:
+            proto = t or "?"
+        res[tag] = {"proto": proto, "server": o.get("server", "")}
+    return res
+
+
+def _load_state():
+    try:
+        return json.load(open(STATE))
+    except Exception:
+        return {}
+
+
+def _save_state(s):
+    try:
+        d = os.path.dirname(STATE); os.makedirs(d, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=d); os.write(fd, json.dumps(s).encode()); os.close(fd)
+        os.replace(tmp, STATE)
+    except Exception:
+        pass
+
+
+def nl_of(tag):
+    return "nl2" if "nl2" in (tag or "") else "nl1"
+
+
+def hop_legs():
+    g = clash("/proxies/hop")
+    if not g:
+        return None, [], None
+    now = g.get("now"); mode = None
+    members = g.get("all") or g.get("outbounds") or []
+    if members and set(members) <= {"auto", "pol1", "pol2", "pol3", "pol4"}:
+        mode = now
+        grp = clash("/proxies/" + (now or "auto")) or {}
+        a = clash("/proxies/auto") or {}
+        members = a.get("all") or a.get("outbounds") or members
+        now = grp.get("now")
+    obs = sb_outbounds()
+    st = _load_state(); miss = st.get("legmiss", {}); good = st.get("legdelay", {})
+    legs = []
+    for tag in members:
+        p = clash("/proxies/" + tag) or {}
+        h = p.get("history") or []
+        raw = (h[-1].get("delay", 0) if h else 0)
+        if isinstance(raw, int) and raw > 0:
+            miss[tag] = 0; good[tag] = raw; up, delay = True, raw
+        else:
+            miss[tag] = miss.get(tag, 0) + 1
+            if miss[tag] < DEBOUNCE and good.get(tag):
+                up, delay = True, good[tag]
+            else:
+                up, delay = False, 0
+        meta = obs.get(tag, {})
+        proto = meta.get("proto", "?")
+        legs.append({"tag": tag, "proto": proto, "nl": nl_of(tag), "up": up, "delay": delay})
+    st["legmiss"] = {t: miss[t] for t in members if t in miss}
+    st["legdelay"] = {t: good[t] for t in members if t in good}
+    _save_state(st)
+    return now, legs, mode
+
+
+def conn_report():
+    rep = {k: {"flows": 0, "clients": 0} for k in ("naive", "ws", "grpc", "reality", "hy2", "mieru")}
+    d = clash("/connections")
+    if d:
+        name = {"vless-ws-in": "ws", "naive-in": "naive", "hy2-client-in": "hy2",
+                "vless-grpc-in": "grpc", "reality-in": "reality"}
+        ips = {k: set() for k in ("naive", "ws", "grpc", "reality", "hy2")}
+        for x in (d.get("connections") or []):
+            m = x.get("metadata") or {}
+            p = name.get((m.get("type", "")).split("/")[-1])
+            if p:
+                rep[p]["flows"] += 1; ips[p].add(m.get("sourceIP"))
+        for p in ips:
+            rep[p]["clients"] = len(ips[p])
+    r = sh(["ss", "-Htn", "state", "established"])
+    peers = set(); flows = 0
+    for ln in (r.stdout.splitlines() if r else []):
+        parts = ln.split()
+        if len(parts) >= 4 and parts[-2].endswith(":2087"):
+            flows += 1; peers.add(parts[-1].rsplit(":", 1)[0].strip("[]"))
+    rep["mieru"] = {"flows": flows, "clients": len(peers)}
+    return rep
+
+
+def cert_min_days():
+    days = []
+    for c in glob.glob("/etc/letsencrypt/live/*/cert.pem"):
+        r = sh(["openssl", "x509", "-enddate", "-noout", "-in", c])
+        if not r or "=" not in (r.stdout or ""):
+            continue
+        end = r.stdout.strip().split("=", 1)[1]
+        d2 = sh(["date", "-d", end, "+%s"])
+        if d2 and d2.stdout.strip().isdigit():
+            days.append((int(d2.stdout) - int(time.time())) // 86400)
+    return min(days) if days else None
+
+
+def pct_df():
+    r = sh(["df", "/"])
+    try:
+        return int(r.stdout.splitlines()[1].split()[4].rstrip("%"))
+    except Exception:
+        return None
+
+
+def pct_ram():
+    r = sh(["free", "-m"])
+    try:
+        for ln in r.stdout.splitlines():
+            if ln.startswith("Mem:"):
+                _, tot, used, *_ = ln.split()
+                return int(used) * 100 // int(tot)
+    except Exception:
+        pass
+    return None
+
+
+def cpu_load():
+    try:
+        p = open("/proc/loadavg").read().split()
+        return {"load1": round(float(p[0]), 2), "load5": round(float(p[1]), 2), "cores": os.cpu_count() or 1}
+    except Exception:
+        return {"load1": -1, "load5": -1, "cores": os.cpu_count() or 1}
+
+
+def listening(want=(443, 2087)):
+    r = sh(["ss", "-Htnl"]); lp = set()
+    for ln in (r.stdout.splitlines() if r else []):
+        parts = ln.split()
+        if len(parts) >= 4:
+            try:
+                lp.add(int(parts[3].rsplit(":", 1)[1]))
+            except Exception:
+                pass
+    return {str(p): (p in lp) for p in want}
+
+
+def exit_meta():
+    """slot -> {ip,label,nl}. Из бандлов Москвы."""
+    out = {}
+    for i, bf in enumerate(sorted(glob.glob(os.path.join(ETC, "bundles", "slot*.json")))):
+        try:
+            b = json.load(open(bf))
+            out["nl2" if i == 1 else "nl1"] = {"ip": b.get("exit_ip"), "label": b.get("label") or f"выход{i+1}"}
+        except Exception:
+            pass
+    return out
+
+
+def fetch_exit_load(ip, timeout=4):
+    try:
+        req = urllib.request.Request(f"http://{ip}:8448/", headers={"Cache-Control": "no-store"})
+        with urllib.request.urlopen(req, timeout=timeout) as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+
+def build():
+    now = int(time.time())
+    services_map = services()
+    sb_active = services_map.get("sing-box") == "active"
+    now_leg, legs, mode = hop_legs()
+    emeta = exit_meta()
+
+    # МСК
+    disk, ram, cd = pct_df(), pct_ram(), cert_min_days()
+    msk_load = {"cpu": cpu_load(), "ram": ram, "disk": disk, "cert": cd,
+                "ports": listening(), "reboot": os.path.exists("/var/run/reboot-required")}
+    msk_state = "up" if sb_active else "down"
+    if msk_state == "up" and ((disk or 0) > 90 or (ram or 0) > 95 or (cd is not None and cd < 7)):
+        msk_state = "degraded"
+    msk_note = "sing-box " + ("✓" if sb_active else "✗")
+    if disk is not None: msk_note += f" · диск {disk}%"
+    if cd is not None: msk_note += f" · серт {cd}д"
+
+    # выходы nl1/nl2
+    def nl_node(nid):
+        mine = [l for l in legs if l["nl"] == nid]
+        total = len(mine); alive = sum(1 for l in mine if l["up"])
+        meta = emeta.get(nid, {})
+        if total == 0:
+            return None
+        if alive == total:
+            st = "up"
+        elif alive > 0:
+            st = "degraded"
+        else:
+            st = "down"
+        node = {"id": nid, "label": meta.get("label", nid.upper()),
+                "state": st, "note": f"{alive}/{total} ног", "alive": alive, "total": total}
+        ld = fetch_exit_load(meta.get("ip")) if meta.get("ip") else None
+        if ld:
+            node["load"] = {"cpu": ld.get("cpu"), "ram": ld.get("ram"), "disk": ld.get("disk"),
+                            "cert": ld.get("cert_min_days"), "ports": ld.get("ports"), "reboot": ld.get("reboot")}
+        return node
+
+    nodes = [{"id": "client", "label": "Клиент", "state": "up", "note": ""},
+             {"id": "msk", "label": "Москва", "state": msk_state, "note": msk_note, "load": msk_load}]
+    exit_nodes = [n for n in (nl_node("nl1"), nl_node("nl2")) if n]
+    nodes += exit_nodes
+
+    any_exit_up = any(n["state"] in ("up", "degraded") for n in exit_nodes)
+    inet_state = "up" if (legs and any(l["up"] for l in legs)) else ("up" if any_exit_up else "down")
+    nodes.append({"id": "inet", "label": "Интернет", "state": inet_state,
+                  "note": (f"выход: {mode}" if mode else "")})
+
+    # summary (failover-aware)
+    exit_states = [n["state"] for n in exit_nodes]
+    all_exits_down = bool(exit_states) and all(s == "down" for s in exit_states)
+    states = [msk_state] + exit_states + [inet_state]
+    if msk_state == "down" or inet_state == "down" or all_exits_down:
+        crit, text = "down", "🔴 Каскад не работает"
+    elif all(s == "up" for s in states):
+        crit, text = "up", "🟢 Всё работает"
+    else:
+        crit, text = "degraded", "🟡 Работает с перебоями"
+
+    legs_out = [{"tag": l["tag"], "proto": l["proto"], "nl": l["nl"],
+                 "state": ("up" if l["up"] else "down"), "delay": l["delay"]} for l in legs]
+
+    # опции переключателя = члены селектора hop
+    g = clash("/proxies/hop") or {}
+    members = g.get("all") or g.get("outbounds") or []
+    lbl = {"auto": ("🔄 Авто", "быстрейший"),
+           "pol1": (emeta.get("nl1", {}).get("label", "Выход 1"), "выход 1"),
+           "pol2": (emeta.get("nl2", {}).get("label", "Выход 2"), "выход 2")}
+    exit_options = [{"k": m, "t": lbl.get(m, (m, ""))[0], "s": lbl.get(m, (m, ""))[1]}
+                    for m in members if m in ("auto", "pol1", "pol2")]
+
+    data = {"v": 1, "ts": now,
+            "summary": {"state": crit, "text": text},
+            "exit_mode": mode, "exit_options": exit_options, "switch_url": "",
+            "nodes": nodes, "legs": legs_out, "conns": conn_report(),
+            "src": {"rich": {"ok": True, "fresh": bool(now_leg is not None), "age": 0},
+                    "public": {"ok": False}, "probes": {n["id"]: n["state"] != "down" for n in exit_nodes}}}
+    return data
+
+
+def write_atomic(out, data):
+    d = os.path.dirname(out); os.makedirs(d, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=d)
+    os.write(fd, json.dumps(data, ensure_ascii=False).encode()); os.close(fd)
+    os.chmod(tmp, 0o644); os.replace(tmp, out)
+
+
+if __name__ == "__main__":
+    write_atomic(OUT, build())

@@ -1,0 +1,27 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lint-and-render:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install shellcheck
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
+      - name: shellcheck
+        run: bash tools/ci/shellcheck.sh
+      - name: py_compile
+        run: bash tools/ci/pycompile.sh
+      - name: render-check (composers + JSON validation)
+        run: bash tools/ci/render-check.sh
+      - name: secret scan
+        run: |
+          if grep -rInE '(BEGIN (RSA |OPENSSH |EC )?PRIVATE KEY|gh[pousr]_[A-Za-z0-9]{20,}|xox[baprs]-)' \
+               --include='*.sh' --include='*.py' --include='*.md' --include='*.toml' \
+               --exclude-dir=.git . ; then
+            echo "::error::возможный секрет в репозитории"; exit 1
+          fi
+          echo "секретов не найдено"

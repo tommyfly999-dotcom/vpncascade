@@ -1,0 +1,17 @@
+[Unit]
+Description=vpncascade exit switch + dashboard backend (127.0.0.1:8465)
+After=sing-box.service
+
+[Service]
+Type=simple
+DynamicUser=yes
+EnvironmentFile=-/etc/vpncascade/switch.env
+ExecStart=/usr/local/bin/vpn-exit-ctrl 8465
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target

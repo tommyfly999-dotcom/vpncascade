@@ -1,0 +1,4 @@
+# /etc/sudoers.d/vpncascade-bot — бот может запускать ТОЛЬКО обёртку vpncascade-admin от root.
+# Обёртка сама ограничивает набор действий (фикс. verbs, argv-only). Без shell, без других команд.
+Defaults:vpncascade-bot !requiretty
+vpncascade-bot ALL=(root) NOPASSWD: /usr/local/bin/vpncascade-admin

@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""vpn-exit-ctrl — API + страница выбора выхода каскада (на Москве, self-hosted монитор).
+Слушает 127.0.0.1:PORT (за nginx: секретный путь + basic-auth, либо только по SSH-туннелю).
+  GET  /            -> dashboard.html + SWITCH_MODE (чипы выхода кликабельны)
+  GET  /mon.json    -> локальный mon.json (пишет vc-mon), НЕ внешний VDS
+  GET  /status      -> {"current": <выбор hop>, "options":[члены селектора]}
+  POST /set?exit=X  -> переключить выход (X только из живых членов hop)
+Обёртка над clash API. Секрет clash — из EnvironmentFile (root-only). Без секретов в коде.
+"""
+import json, sys, os, time, urllib.request
+from http.server import HTTPServer, BaseHTTPRequestHandler
+from urllib.parse import urlparse, parse_qs
+
+CLASH_BASE = "http://127.0.0.1:9090"
+CLASH_HOP = CLASH_BASE + "/proxies/hop"
+DASHBOARD = os.environ.get("DASHBOARD_PATH", "/usr/local/share/vpncascade/dashboard.html")
+MON_FILE = os.environ.get("MON_FILE", "/var/lib/vpncascade/mon.json")
+CLASH_SECRET = os.environ.get("CLASH_SECRET", "")
+
+
+def _req(url, data=None, method=None):
+    req = urllib.request.Request(url, data=data, method=method)
+    if data is not None:
+        req.add_header("Content-Type", "application/json")
+    if CLASH_SECRET:
+        req.add_header("Authorization", "Bearer " + CLASH_SECRET)
+    return req
+
+
+def hop_info():
+    with urllib.request.urlopen(_req(CLASH_HOP), timeout=4) as f:
+        d = json.load(f)
+    members = d.get("all") or d.get("outbounds") or []
+    opts = [m for m in members if m in ("auto", "pol1", "pol2", "pol3", "pol4")]
+    return d.get("now"), (opts or ["auto"])
+
+
+def clash_set(name):
+    urllib.request.urlopen(_req(CLASH_HOP, json.dumps({"name": name}).encode(), method="PUT"), timeout=4).read()
+
+
+def render_page():
+    try:
+        html = open(DASHBOARD, encoding="utf-8").read()
+        inj = "<script>window.SWITCH_MODE=true;</script>"
+        return html.replace("</head>", inj + "</head>", 1) if "</head>" in html else inj + html
+    except Exception:
+        return "<!doctype html><meta charset=utf-8><title>switch</title><p>dashboard.html не найден</p>"
+
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def _send(self, code, body, ctype="application/json"):
+        b = body.encode() if isinstance(body, str) else body
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(b)
+
+    def do_GET(self):
+        p = urlparse(self.path).path.rstrip("/")
+        if p in ("", "/index.html"):
+            return self._send(200, render_page(), "text/html; charset=utf-8")
+        if p == "/mon.json":
+            try:
+                with open(MON_FILE, "rb") as f:
+                    return self._send(200, f.read(), "application/json")
+            except Exception:
+                off = {"v": 1, "ts": int(time.time()), "exit_mode": None,
+                       "summary": {"state": "unknown", "text": "🟡 Монитор ещё не собрал данные"},
+                       "nodes": [], "legs": [], "src": {}}
+                return self._send(200, json.dumps(off), "application/json")
+        if p == "/status":
+            try:
+                now, opts = hop_info()
+                return self._send(200, json.dumps({"current": now, "options": opts}))
+            except Exception as e:
+                return self._send(503, json.dumps({"error": str(e)}))
+        self._send(404, "{}")
+
+    def do_POST(self):
+        if urlparse(self.path).path.rstrip("/") != "/set":
+            return self._send(404, "{}")
+        q = parse_qs(urlparse(self.path).query)
+        name = (q.get("exit") or [""])[0]
+        try:
+            _, opts = hop_info()
+        except Exception as e:
+            return self._send(502, json.dumps({"ok": False, "error": str(e)}))
+        if name not in opts:
+            return self._send(400, json.dumps({"error": "bad exit"}))
+        try:
+            clash_set(name)
+            now, _ = hop_info()
+            return self._send(200, json.dumps({"ok": True, "current": now}))
+        except Exception as e:
+            return self._send(502, json.dumps({"ok": False, "error": str(e)}))
+
+
+if __name__ == "__main__":
+    port = int(sys.argv[1]) if len(sys.argv) > 1 else 8465
+    HTTPServer(("127.0.0.1", port), H).serve_forever()

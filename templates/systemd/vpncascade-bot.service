@@ -1,0 +1,27 @@
+[Unit]
+Description=vpncascade Telegram bot
+After=network-online.target
+Wants=network-online.target
+# Москва ходит в Telegram через каскад (socks→hop→выход); после ребута каскад здоровеет не сразу.
+# StartLimitIntervalSec=0 — бесконечные ретраи, чтобы бот не «припарковался» в failed (урок patch 06-15).
+StartLimitIntervalSec=0
+
+[Service]
+User=vpncascade-bot
+Group=vpncascade-bot
+WorkingDirectory=/opt/vpncascade-bot
+ExecStart=/opt/vpncascade-bot/venv/bin/python /opt/vpncascade-bot/tgbot.py
+Restart=always
+RestartSec=30
+# не дать боту утянуть сервер (300M: PTB21+job-queue+QR пикует ~150M, был OOM на 150M — patch 06-15)
+MemoryMax=300M
+CPUQuota=20%
+TasksMax=64
+OOMScoreAdjust=900
+# мягкая изоляция; NoNewPrivileges=no обязателен, иначе ломается sudo->vpncascade-admin
+NoNewPrivileges=no
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
