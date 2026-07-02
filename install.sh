@@ -46,8 +46,9 @@ elif command -v shasum >/dev/null 2>&1; then
 fi
 
 tar -xzf "$WORK/src.tgz" -C "$WORK"
-TOP="$(find "$WORK" -maxdepth 1 -type d -name "*vpncascade*" | head -1)"
-[ -n "$TOP" ] || TOP="$(find "$WORK" -maxdepth 1 -mindepth 1 -type d | head -1)"
+# -mindepth 1: не сматчить сам $WORK (его имя тоже содержит "vpncascade")
+TOP="$(find "$WORK" -mindepth 1 -maxdepth 1 -type d -name "*vpncascade*" | head -1)"
+[ -n "$TOP" ] || TOP="$(find "$WORK" -mindepth 1 -maxdepth 1 -type d | head -1)"
 [ -f "$TOP/lib/menu.sh" ] || { echo "✗ распакованный архив без lib/menu.sh"; exit 1; }
 
 exec bash "$TOP/lib/menu.sh" "$@"
